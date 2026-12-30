@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data: 'self' tuxu:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>图序</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <div class="brand"><img src="logo.png" alt="">图序</div>
+  <nav></nav>
+  <div id="local"></div>
+</header>
+<main>
+  <section>
+    <div class="bar"><h1></h1><span id="stats"></span><div id="tools"></div></div>
+    <div id="photoOptions" hidden>
+      <label for="cancelMode">取消时</label>
+      <select id="cancelMode">
+        <option value="keep">保留空位</option>
+        <option value="compact">自动补位</option>
+      </select>
+      <span id="nextPhoto" aria-live="polite"></span>
+      <button id="clearPhotos">全部取消</button>
+    </div>
+    <div id="queue"></div>
+    <div id="bottom"></div>
+  </section>
+  <aside>
+    <h2></h2>
+    <div id="settings"></div>
+    <div class="spacer"></div>
+    <div id="summary"></div>
+    <button id="run" class="primary"></button>
+  </aside>
+</main>
+<dialog id="folderPicker" aria-labelledby="pickerTitle">
+  <h2 id="pickerTitle" tabindex="-1" autofocus></h2>
+  <div id="pickerParent"></div>
+  <input id="pickerSearch" type="search" placeholder="搜索名称" aria-label="搜索名称">
+  <div class="pickerBar">
+    <button id="selectAll" class="soft">全选</button>
+    <button id="selectNone">全部取消</button>
+    <span id="pickerCount" aria-live="polite"></span>
+  </div>
+  <div id="pickerList"></div>
+  <div class="pickerBar">
+    <button id="pickerCancel">取消</button>
+    <button id="pickerConfirm" class="primary"></button>
+  </div>
+</dialog>
+<dialog id="status"><div id="message"></div><progress></progress><div id="details"></div><div id="actions"></div></dialog>
+<script src="app.js"></script>
+</html>

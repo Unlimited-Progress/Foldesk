@@ -1,0 +1,13 @@
+.DS_Store
+.idea/
+*.app/
+*.apk
+*.exe
+*.dmg
+*.p12
+*.pass
+*.keystore
+*.jks
+*.key
+.env
+.env.*
