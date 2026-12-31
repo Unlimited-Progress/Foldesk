@@ -28,16 +28,23 @@ import (
 )
 
 type Request struct {
-	Action, Dest, Name string
-	Paths, Keep        []string
-	Order              []int
-	Digits, Generation int
+	Action, Dest, Name   string
+	Provider, Path, Data string
+	Extensions           []string
+	Multi, Done          bool
+	Offset               int64
+	ID                   int
+	Paths, Keep          []string
+	Order                []int
+	Digits, Generation   int
 }
 
 var errBusy = errors.New("正在处理文件，请稍后再试")
 var errSelection = errors.New("所选内容已变化，请重新选择文件夹")
 
 type workspace struct {
+	docs       map[string]os.FileInfo
+	pending    *docOutput
 	groups     map[string][]string
 	archives   map[string]bool
 	mu         sync.RWMutex
@@ -48,6 +55,17 @@ type workspace struct {
 type progress func(done int, name string)
 
 func (w *workspace) process(r Request, report progress) (any, error) {
+	switch r.Action {
+	case "docRead":
+		return w.readDoc(r)
+	case "galleryRead":
+		return w.readPhoto(r)
+	case "docSave":
+		return w.saveDoc(r)
+	case "docAbort":
+		w.abortDoc()
+		return "", nil
+	}
 	if len(r.Paths) == 0 && r.Action != "gallery" {
 		return nil, errSelection
 	}
@@ -214,31 +232,49 @@ func (w *workspace) scan(r Request) (any, error) {
 
 var previewSlots = make(chan struct{}, 2)
 
-func preview(path string, size int) []byte {
+func decodePhoto(path string) (image.Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 	config, _, err := image.DecodeConfig(f)
-	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > 64000000/config.Height {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("无法解码图片 %s，请转换为 PNG 或 JPG", filepath.Base(path))
+	}
+	if config.Width <= 0 || config.Height <= 0 || config.Width > 64000000/config.Height {
+		return nil, errors.New("图片尺寸无效或超过 6400 万像素")
 	}
 	if _, err = f.Seek(0, 0); err != nil {
-		return nil
+		return nil, err
 	}
 	source, _, err := image.Decode(f)
+	return source, err
+}
+
+func preview(path string, size int) []byte {
+	source, err := decodePhoto(path)
 	if err != nil {
 		return nil
 	}
-	scale := max(size, config.Width, config.Height)
-	thumb := image.NewRGBA(image.Rect(0, 0, max(1, config.Width*size/scale), max(1, config.Height*size/scale)))
+	width, height := source.Bounds().Dx(), source.Bounds().Dy()
+	scale := max(size, width, height)
+	thumb := image.NewRGBA(image.Rect(0, 0, max(1, width*size/scale), max(1, height*size/scale)))
 	draw.ApproxBiLinear.Scale(thumb, thumb.Bounds(), source, source.Bounds(), draw.Src, nil)
 	var data bytes.Buffer
 	if png.Encode(&data, thumb) != nil {
 		return nil
 	}
 	return data.Bytes()
+}
+
+func (w *workspace) photoPath(generation, id int) (string, error) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if generation != w.generation || id < 0 || id >= len(w.photos) {
+		return "", errSelection
+	}
+	return w.photos[id], nil
 }
 
 func (w *workspace) thumbnail(out http.ResponseWriter, req *http.Request) {
@@ -250,14 +286,11 @@ func (w *workspace) thumbnail(out http.ResponseWriter, req *http.Request) {
 	case <-req.Context().Done():
 		return
 	}
-	w.mu.RLock()
-	if err != nil || idErr != nil || generation != w.generation || id < 0 || id >= len(w.photos) {
-		w.mu.RUnlock()
+	path, pathErr := w.photoPath(generation, id)
+	if err != nil || idErr != nil || pathErr != nil {
 		http.NotFound(out, req)
 		return
 	}
-	path := w.photos[id]
-	w.mu.RUnlock()
 	data := preview(path, 320)
 	if len(data) == 0 {
 		http.NotFound(out, req)

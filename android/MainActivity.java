@@ -1,6 +1,7 @@
 package local.tuxu.images;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -17,14 +18,22 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
+    private static final int PICK_FOLDER = 1;
+    private static final int PICK_DOCS = 2;
+    private final Set<String> extensions = new LinkedHashSet<>();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private WebView web;
     private Library files;
+    private Future<?> current;
     private boolean busy;
 
     @Override public void onCreate(Bundle saved) {
@@ -68,7 +77,9 @@ public final class MainActivity extends Activity {
                     String mime;
                     switch (path) {
                         case "/index.html": mime = "text/html"; break;
-                        case "/app.js": mime = "text/javascript"; break;
+                        case "/app.js":
+                        case "/tools.js":
+                        case "/engine/bundle.js": mime = "text/javascript"; break;
                         case "/style.css": mime = "text/css"; break;
                         case "/logo.png": mime = "image/png"; break;
                         default: return null;
@@ -82,6 +93,37 @@ public final class MainActivity extends Activity {
         web.loadUrl("https://" + HOST + "/index.html");
     }
 
+    private void pickDocs(JSONObject request) throws Exception {
+        JSONArray requested = request.getJSONArray("extensions");
+        extensions.clear();
+        Set<String> types = new LinkedHashSet<>();
+        for (int i=0; i<requested.length(); i++) {
+            String extension = requested.getString(i).toLowerCase(Locale.ROOT);
+            extensions.add(extension);
+            types.add(MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension));
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,request.optBoolean("multi"));
+        if (!types.isEmpty() && !types.contains(null)) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES,types.toArray(new String[0]));
+        }
+        startActivityForResult(intent,PICK_DOCS);
+    }
+
+    private void openCloud(String provider) {
+        String url;
+        switch (provider) {
+            case "feishu": url = "https://www.feishu.cn/drive/home/"; break;
+            case "baidu": url = "https://pan.baidu.com/"; break;
+            case "quark": url = "https://pan.quark.cn/"; break;
+            default: throw new IllegalArgumentException("不支持的网盘");
+        }
+        startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+        emit("done","");
+    }
+
     final class Bridge {
         @JavascriptInterface public void leave() { runOnUiThread(() -> moveTaskToBack(true)); }
         @JavascriptInterface public void send(String json) {
@@ -91,7 +133,11 @@ public final class MainActivity extends Activity {
                     JSONObject request = new JSONObject(json);
                     String action = request.getString("action");
                     if ("choose".equals(action)) {
-                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 1);
+                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER);
+                    } else if ("pickDocs".equals(action)) {
+                        pickDocs(request);
+                    } else if ("cloud".equals(action)) {
+                        openCloud(request.getString("provider"));
                     } else if ("show".equals(action)) {
                         Uri uri = files.lookup(request.getJSONArray("paths").getString(0));
                         String type = getContentResolver().getType(uri);
@@ -101,8 +147,9 @@ public final class MainActivity extends Activity {
                         runTask(() -> files.process(action, request), "done");
                     }
                 } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "无法打开系统文件管理器", Toast.LENGTH_SHORT).show();
-                    emit("chosen", new JSONArray());
+                    String message = "无法打开系统应用，请检查浏览器或文件管理器";
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                    emit("error", message);
                 }
             });
         }
@@ -110,6 +157,19 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent intent) {
         super.onActivityResult(code, result, intent);
+        if (code == PICK_DOCS) {
+            Set<Uri> uris = new LinkedHashSet<>();
+            if (result == RESULT_OK && intent != null) {
+                ClipData clip = intent.getClipData();
+                if (clip != null) {
+                    for (int i=0; i<clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+                } else if (intent.getData() != null) {
+                    uris.add(intent.getData());
+                }
+            }
+            runTask(() -> files.pickDocs(uris,extensions),"done");
+            return;
+        }
         if (result != RESULT_OK || intent == null || intent.getData() == null) {
             emit("chosen", new JSONArray());
             return;
@@ -121,7 +181,7 @@ public final class MainActivity extends Activity {
     private void runTask(Task task, String event) {
         busy = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        worker.execute(() -> {
+        current = worker.submit(() -> {
             try {
                 emit(event, task.run());
             } catch (Exception e) {
@@ -150,11 +210,14 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (!busy) web.evaluateJavascript(
-                "{const active = document.querySelector('dialog[open]'); if(active)active.close('cancel');else Tuxu.leave()}", null);
+                "if (!pending && !converting) {const active = document.querySelector('dialog[open]'); " +
+                "if(active)active.close('cancel');else Tuxu.leave()}", null);
     }
 
     @Override protected void onDestroy() {
-        worker.shutdownNow();
+        if (current != null) current.cancel(true);
+        worker.execute(files::close);
+        worker.shutdown();
         web.destroy();
         super.onDestroy();
     }

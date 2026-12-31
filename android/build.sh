@@ -9,10 +9,11 @@ if [ ! -d "$platform" ]; then platform="$sdk/android-35"; fi
 javaDir="${JAVA_HOME:-/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-out="../../图序安装包/图序-Android.apk"
-mkdir -p "$work"/{res/drawable-nodpi,assets,classes} ../../图序安装包
+out="../../折页安装包/折页-Android.apk"
+mkdir -p "$work"/{res/drawable-nodpi,assets/engine,classes} ../../折页安装包
 cp ../logo.png "$work/res/drawable-nodpi/"
-cp ../{index.html,logo.png,style.css} "$work/assets/"
+cp ../{index.html,logo.png,style.css,tools.js} "$work/assets/"
+cp ../engine/{bundle.js,LICENSES.txt} "$work/assets/engine/"
 cat > "$work/assets/app.js" <<'PRELUDE'
 window.thumbBase = 'https://appassets.androidplatform.net/thumb/'
 window.webkit = {messageHandlers:{files:{postMessage(data){Tuxu.send(JSON.stringify(data))}}}}
@@ -32,7 +33,7 @@ if [ ! -e "$keys/android.p12" ]; then
     openssl rand -hex 32 > "$keys/android.pass"
     "$javaDir/bin/keytool" -genkeypair -keystore "$keys/android.p12" -storetype PKCS12 \
       -storepass:file "$keys/android.pass" -alias tuxu -keyalg RSA -keysize 3072 \
-      -dname "CN=Tuxu Android" -validity 10950
+      -dname "CN=Foldesk Android" -validity 10950
 fi
 signer=("$javaDir/bin/java" -jar "$tools/lib/apksigner.jar")
 "${signer[@]}" sign --ks "$keys/android.p12" --ks-pass "file:$keys/android.pass" --v4-signing-enabled false --out "$work/signed.apk" "$work/aligned.apk"

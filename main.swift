@@ -1,6 +1,7 @@
 import Cocoa
 import WebKit
 import ImageIO
+import UniformTypeIdentifiers
 
 func thumbnail(_ url: URL, size: Int) -> Data? {
     if url.pathExtension.lowercased() == "svg" {
@@ -107,7 +108,8 @@ class Workspace: WKWebView {
 class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var web: Workspace!
-    let worker = DispatchQueue(label: "Tuxu.files", qos: .userInitiated)
+    let worker = DispatchQueue(label: "Foldesk.files", qos: .userInitiated)
+    let documents = Documents()
     var groups = [String: ImageGroup]()
     var gallery: (generation: Int, group: ImageGroup)?
     let thumbnails = GalleryThumbnails()
@@ -118,8 +120,8 @@ class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
         let menu = NSMenu()
         NSApp.mainMenu = menu
         let appMenu = NSMenu()
-        menu.addItem(withTitle: "图序", action: nil, keyEquivalent: "").submenu = appMenu
-        appMenu.addItem(withTitle: "退出图序", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "折页", action: nil, keyEquivalent: "").submenu = appMenu
+        appMenu.addItem(withTitle: "退出折页", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = NSMenu()
         menu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
         for (title, action, key) in [("撤销","undo:","z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
@@ -144,7 +146,7 @@ class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
         web.drop = { [weak self] urls in self?.send("drop", urls.map(\.path)) }
         window = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 1080,height: 720),
                           styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
-        window.title = "图序"
+        window.title = "折页"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.backgroundColor = .white
@@ -158,6 +160,9 @@ class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) {
+        worker.sync { documents.abort() }
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if busy {
             NSSound.beep()
@@ -178,15 +183,35 @@ class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard !busy, message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true,
               let request = message.body as? [String:Any], let action = request["action"] as? String else { return }
-        if action == "choose" {
+        if action == "cloud" {
+            let links = ["feishu":"https://www.feishu.cn/drive/home/",
+                         "baidu":"https://pan.baidu.com/", "quark":"https://pan.quark.cn/"]
+            guard let provider = request["provider"] as? String, let link = links[provider],
+                  let url = URL(string: link), NSWorkspace.shared.open(url) else {
+                send("error", "无法打开网盘")
+                return
+            }
+            send("done", true)
+            return
+        }
+        if action == "choose" || action == "pickDocs" {
+            let pickingFiles = action == "pickDocs"
             let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.canCreateDirectories = true
+            panel.canChooseDirectories = !pickingFiles
+            panel.canChooseFiles = pickingFiles
+            panel.canCreateDirectories = !pickingFiles
+            if pickingFiles, let extensions = request["extensions"] as? [String], !extensions.isEmpty {
+                panel.allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) }
+            }
             panel.allowsMultipleSelection = request["multi"] as? Bool == true
             panel.prompt = "选择"
             panel.beginSheetModal(for: window) { result in
-                self.send("chosen", result == .OK ? panel.urls.map(\.path) : [])
+                let urls = result == .OK ? panel.urls : []
+                if pickingFiles {
+                    self.run(action, urls, request)
+                } else {
+                    self.send("chosen", urls.map(\.path))
+                }
             }
             return
         }
@@ -196,6 +221,9 @@ class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
             NSWorkspace.shared.activateFileViewerSelecting(urls)
             return
         }
+        run(action, urls, request)
+    }
+    func run(_ action: String, _ urls: [URL], _ request: [String:Any]) {
         busy = true
         window.standardWindowButton(.closeButton)?.isEnabled = false
         worker.async {
@@ -210,6 +238,21 @@ class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
     func process(_ action: String, _ urls: [URL], _ request: [String:Any]) throws -> Any {
         let output = URL(fileURLWithPath: request["dest"] as? String ?? "", isDirectory: true)
         switch action {
+        case "pickDocs":
+            return try documents.select(urls, extensions: request["extensions"] as? [String] ?? [])
+        case "docRead":
+            return try documents.read(request)
+        case "docSave":
+            return try documents.save(request)
+        case "docAbort":
+            documents.abort()
+            return ""
+        case "galleryRead":
+            guard let gallery, gallery.generation == request["generation"] as? Int,
+                  let id = request["id"] as? Int, gallery.group.images.indices.contains(id) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            return try autoreleasepool { try documents.photo(gallery.group.images[id]) }
         case "folders":
             guard let folder = urls.first else { throw CocoaError(.fileNoSuchFile) }
             return try childFolders(in: folder).map(\.path)

@@ -38,6 +38,7 @@ if (android || windows) {
   tabs.merge[4] = '选择图片文件夹'
   tabs.gallery[4] = '选择图片文件夹'
 }
+let converting = false
 let mode = 'merge'
 let state = states.merge
 let pending
@@ -52,6 +53,7 @@ const post = data => window.webkit.messageHandlers.files.postMessage(data)
 
 function receive(event, value) {
   if (event === 'drop') {
+    if (!$('#home').hidden || mode === 'pdf') return
     if (!pending && !$('dialog[open]')) add(value)
   } else if (event === 'progress') {
     progress.value = value[0]
@@ -59,7 +61,7 @@ function receive(event, value) {
   } else if (pending) {
     const job = pending
     pending = null
-    dialog.close()
+    if (!converting) dialog.close()
     if (event === 'error') job.reject(new Error(value))
     else job.resolve(value)
   }
@@ -97,7 +99,7 @@ function show(title, detail, choices = [['知道了']], symbol = '') {
   })
   dialog.showModal()
 }
-dialog.oncancel = e => { if (pending) e.preventDefault() }
+dialog.oncancel = e => { if (pending || converting) e.preventDefault() }
 async function choose(multi) {
   try {
     return await request({action:'choose',multi})
@@ -108,6 +110,22 @@ async function choose(multi) {
 }
 const reveal = paths => post({action:'show',paths})
 function switchTab(key) {
+  if (pending || converting) return
+  closeGallery?.()
+  closeGallery = null
+  $('#queue').onscroll = null
+  const page = pdfTools[key] ? 'pdf' : ({pack:'unpack',merge:'gallery'}[key] || key)
+  const nav = $('nav')
+  for (const [i,button] of [...nav.children].entries()) {
+    button.setAttribute('aria-pressed',button.dataset.page === page)
+    if (button.dataset.page === page) nav.style.setProperty('--index',i)
+  }
+  const home = key === 'pdf' || key === 'cloud'
+  $('#home').hidden = !home
+  $('main').hidden = home
+  window.scrollTo(0,0)
+  if (home) return showHome(key)
+  if (pdfTools[key]) return openTool(key)
   mode = key
   state = states[key]
   render()
@@ -747,7 +765,9 @@ function summary() {
   const line = (label,text) => '<div class="summary">' + label + '<strong>' + escapeText(text) + '</strong></div>'
   const ready = state.items.length > 0
   $('#run').disabled = !ready || !!state.batch || (renaming() && !state.name.trim())
-  if (renaming()) {
+  if (mode === 'gallery' && state.pdf) {
+    $('#summary').innerHTML = line('PDF 页数',count + ' 页') + '按当前顺序导出所有保留的图片，每张一页。'
+  } else if (renaming()) {
     $('#summary').innerHTML = line('编号预览',number(1) + ' – ' + number(count || 9)) + line('输出图片',count + ' 张')
   } else if (mode === 'unpack') {
     $('#summary').innerHTML = line('待解压',state.items.length + ' 个压缩包') + '每个压缩包解压到独立文件夹，重名时自动添加序号。'
@@ -756,39 +776,54 @@ function summary() {
   }
 }
 function render() {
-  $('nav').replaceChildren()
-  for (const [key,[symbol,label]] of Object.entries(tabs)) {
-    const button = control(label,symbol,() => switchTab(key))
-    button.append(label)
-    button.className = mode === key ? 'active' : ''
-    $('nav').append(button)
+  const sub = $('#sub')
+  sub.replaceChildren()
+  for (const key of renaming() ? ['gallery','merge'] : ['unpack','pack']) {
+    const button = document.createElement('button')
+    button.textContent = key === 'gallery' ? '逐张排序' : key === 'merge' ? '按文件夹合并' : tabs[key][1]
+    button.setAttribute('aria-pressed',key === mode)
+    button.onclick = () => switchTab(key)
+    sub.append(button)
   }
+  $('#run').onclick = runFiles
   $('h1').textContent = tabs[mode][2]
   $('h2').innerHTML = icon('slider.horizontal.3') + '输出设置'
   renderQueue()
   const merging = renaming()
-  $('#settings').innerHTML = (merging ?
+  $('#settings').innerHTML = (mode === 'gallery' ?
+    '<label for="format">输出格式</label><select id="format"><option value="folder">图片文件夹</option><option value="pdf">PDF 文档</option></select>' : '') + (merging ?
     '<label for="name">新文件夹名称</label><input id="name" maxlength="100" placeholder="输入文件夹名称">' +
     '<label for="digits">编号位数</label><select id="digits"><option value="1">自动补齐（从 1 开始）</option><option value="3">3 位（001）</option><option value="4">4 位（0001）</option><option value="5">5 位（00001）</option><option value="6">6 位（000001）</option></select>' : '') +
     '<div class="label">保存位置</div><button class="path">' + icon('folder') + '<span></span>' + icon('chevron.right') + '</button>' +
     (merging ? '<p class="meta">可混排 JPG、PNG、WebP、HEIC 等格式</p><p class="meta">复制原图，保留各自格式</p>' : '')
   if (merging) {
+    if (mode === 'gallery') {
+      $('#format').value = state.pdf ? 'pdf' : 'folder'
+      $('#format').onchange = e => { state.pdf = e.target.value === 'pdf'; render() }
+      if (state.pdf) {
+        $('label[for="name"]').textContent = 'PDF 文件名'
+        $('#name').placeholder = '输入文件名'
+        $('#digits').hidden = $('label[for="digits"]').hidden = true
+        $('#settings').querySelectorAll('.meta').forEach(el => el.remove())
+      }
+    }
     $('#name').value = state.name
     $('#name').oninput = e => { state.name = e.target.value; summary() }
     $('#digits').value = state.digits
     $('#digits').onchange = e => { state.digits = Number(e.target.value); renderQueue(); summary() }
   }
   const defaultLocation = mode === 'unpack' ? '压缩包所在目录' : android ? '源文件夹内' : '源文件夹同级目录'
-  $('.path span').textContent = state.dest ? basename(state.dest) : defaultLocation
-  $('.path').title = state.dest || '选择保存位置'
-  $('.path').onclick = async () => {
+  $('#settings .path span').textContent = state.dest ? basename(state.dest) : defaultLocation
+  $('#settings .path').title = state.dest || '选择保存位置'
+  $('#settings .path').onclick = async () => {
     const [folder] = await choose(false)
     if (folder) { state.dest = folder; state.custom = true; render() }
   }
-  $('#run').innerHTML = icon(tabs[mode][0]) + tabs[mode][3]
+  $('#run').innerHTML = state.pdf ? '导出 PDF' : icon(tabs[mode][0]) + tabs[mode][3]
   summary()
 }
-$('#run').onclick = async () => {
+async function runFiles() {
+  if (state.pdf) return exportPhotos()
   const data = {action:mode,dest:state.dest,name:state.name,digits:state.digits}
   if (mode === 'gallery') {
     data.order = state.items.map(item => item.id)
@@ -813,4 +848,3 @@ $('#run').onclick = async () => {
   } catch (error) { show('操作失败',error.message,undefined,'exclamationmark.circle') }
 }
 $('#local').innerHTML = icon('lock') + '本地处理'
-render()

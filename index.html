@@ -2,16 +2,29 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data: 'self' tuxu:; style-src 'self' 'unsafe-inline'; script-src 'self'">
-<title>图序</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data: blob: 'self' tuxu:; font-src 'self' data: blob:; frame-src 'self' about:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>折页</title>
 <link rel="stylesheet" href="style.css">
 <header>
-  <div class="brand"><img src="logo.png" alt="">图序</div>
-  <nav></nav>
+  <div class="brand"><img src="logo.png" alt="">折页<small>Foldesk</small></div>
+  <nav aria-label="工具">
+    <button data-page="unpack">解压缩</button>
+    <button data-page="gallery">图片排序</button>
+    <button data-page="pdf">PDF 转换</button>
+    <button data-page="cloud">云盘上传</button>
+  </nav>
   <div id="local"></div>
 </header>
-<main>
+<div id="home" hidden>
+  <div id="hero">
+    <div><strong></strong><p></p></div>
+    <div class="art" aria-hidden="true"><div class="paper"></div><div class="paper"></div><div class="paper"></div></div>
+  </div>
+  <div id="cards"></div>
+</div>
+<main hidden>
   <section>
+    <div id="sub"></div>
     <div class="bar"><h1></h1><span id="stats"></span><div id="tools"></div></div>
     <div id="photoOptions" hidden>
       <label for="cancelMode">取消时</label>
@@ -50,4 +63,5 @@
 </dialog>
 <dialog id="status"><div id="message"></div><progress></progress><div id="details"></div><div id="actions"></div></dialog>
 <script src="app.js"></script>
+<script src="tools.js"></script>
 </html>

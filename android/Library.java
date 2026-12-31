@@ -9,8 +9,10 @@ import android.icu.text.RuleBasedCollator;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.provider.OpenableColumns;
 import android.text.format.Formatter;
 import android.util.Base64;
+import android.util.Base64OutputStream;
 import android.util.LruCache;
 import android.webkit.MimeTypeMap;
 import org.json.JSONArray;
@@ -30,6 +32,14 @@ final class Library {
     private final Map<Uri,String> roots = new HashMap<>();
     private final Map<String,Uri> paths = new HashMap<>();
     private final Map<String,List<Doc>> groups = new HashMap<>();
+    private static final int CHUNK = 512 * 1024;
+    private static final int MAX_IMAGE = 32 * 1024 * 1024;
+    private final Map<String,Uri> documents = new HashMap<>();
+    private InputStream documentInput;
+    private Uri reading;
+    private long readOffset;
+    private File staged;
+    private String stagedFolder, stagedName;
     private final LruCache<Uri,byte[]> previews = new LruCache<Uri,byte[]>(8*1024*1024) {
         @Override protected int sizeOf(Uri key, byte[] data) { return data.length; }
     };
@@ -99,6 +109,149 @@ final class Library {
     private static String extension(String name) {
         int dot = name.lastIndexOf('.');
         return dot < 0 ? "" : name.substring(dot+1);
+    }
+
+    JSONArray pickDocs(Set<Uri> uris, Set<String> extensions) throws Exception {
+        String[] columns = {OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE};
+        JSONArray result = new JSONArray();
+        for (Uri uri : uris) {
+            if (uri == null || !"content".equals(uri.getScheme())) throw new IOException("请选择本地文档");
+            try (Cursor cursor = resolver.query(uri,columns,null,null,null)) {
+                if (cursor == null || !cursor.moveToFirst()) throw new IOException("无法读取文档信息");
+                String name = cursor.getString(0);
+                if (!extensions.isEmpty() && !extensions.contains(extension(name).toLowerCase(Locale.ROOT)))
+                    throw new IOException("不支持此文件格式：" + name);
+                String path = uri.toString();
+                documents.put(path,uri);
+                result.put(new JSONObject().put("path",path).put("name",name)
+                        .put("size",cursor.isNull(1) ? -1 : cursor.getLong(1)));
+            }
+        }
+        return result;
+    }
+
+    private void finishReading() throws IOException {
+        InputStream in = documentInput;
+        documentInput = null;
+        if (in != null) in.close();
+    }
+
+    private JSONObject readDocument(String path, long offset) throws Exception {
+        Uri uri = documents.get(path);
+        if (uri == null || offset < 0) throw new IOException("请重新选择文档");
+        try {
+            // SAF 可能返回不可定位的管道。顺序读取时复用同一个流，避免反复下载前面的内容。
+            if (documentInput == null || !uri.equals(reading) || offset < readOffset) {
+                finishReading();
+                documentInput = read(uri);
+                reading = uri;
+                readOffset = 0;
+            }
+            while (readOffset < offset) {
+                long skipped = documentInput.skip(offset-readOffset);
+                if (skipped == 0) {
+                    if (documentInput.read() < 0) throw new EOFException("读取位置超出文件长度");
+                    skipped = 1;
+                }
+                readOffset += skipped;
+            }
+            byte[] block = new byte[CHUNK];
+            int count = 0;
+            while (count < block.length) {
+                int n = documentInput.read(block,count,block.length-count);
+                if (n < 0) break;
+                count += n;
+            }
+            readOffset += count;
+            documentInput.mark(1);
+            boolean done = documentInput.read() < 0;
+            if (done) finishReading();
+            else documentInput.reset();
+            return new JSONObject().put("data",Base64.encodeToString(block,0,count,Base64.NO_WRAP)).put("done",done);
+        } catch (Exception e) {
+            finishReading();
+            throw e;
+        }
+    }
+
+    private JSONObject galleryRead(int version, int id) throws Exception {
+        if (version != generation || id < 0 || id >= gallery.size()) throw new IOException("图片列表已变化，请重新选择");
+        Doc doc = gallery.get(id);
+        if (doc.size > MAX_IMAGE) throw new IOException("单张图片大小不能超过 32 MiB：" + doc.name);
+        String name = doc.name;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (Base64OutputStream encoded = new Base64OutputStream(bytes,Base64.NO_WRAP)) {
+            if (extension(name).matches("(?i)jpe?g|jpe|jfif|png|apng|webp")) {
+                try (InputStream input = read(doc.uri)) {
+                    copy(input,encoded,MAX_IMAGE);
+                }
+            } else {
+                Bitmap image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver,doc.uri),
+                        (decoder,info,source) -> {
+                            long pixels = (long)info.getSize().getWidth() * info.getSize().getHeight();
+                            if (pixels > Runtime.getRuntime().maxMemory()/8)
+                                throw new IllegalArgumentException("图片分辨率过高，设备无法解码：" + doc.name);
+                            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                        });
+                try {
+                    if (!image.compress(Bitmap.CompressFormat.PNG,100,encoded)) throw new IOException("图片转换失败：" + name);
+                    name = name + ".png";
+                } finally { image.recycle(); }
+            }
+        }
+        return new JSONObject().put("name",name).put("data",bytes.toString("US-ASCII"));
+    }
+
+    private String saveDocument(JSONObject request) throws Exception {
+        boolean keepStaged = false;
+        try {
+            String dest = request.getString("dest");
+            String name = request.getString("name");
+            long offset = request.getLong("offset");
+            if (staged == null && offset == 0) {
+                lookup(dest);
+                checkName(name);
+                staged = File.createTempFile("foldesk-", ".part", context.getCacheDir());
+                stagedFolder = dest;
+                stagedName = name;
+            }
+            if (staged == null || !dest.equals(stagedFolder) || !name.equals(stagedName) || staged.length()!=offset)
+                throw new IOException("写入位置或文件名不匹配，请重新导出");
+            byte[] block = Base64.decode(request.getString("data"),Base64.DEFAULT);
+            if (block.length > CHUNK) throw new IOException("文档分块超过 512 KiB");
+            try (FileOutputStream out = new FileOutputStream(staged,true)) {
+                out.write(block);
+            }
+            if (!request.getBoolean("done")) {
+                keepStaged = true;
+                return "";
+            }
+            String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(name).toLowerCase(Locale.ROOT));
+            Uri result = createResult(dest,type == null ? "application/octet-stream" : type,name,existingIds(dest,name));
+            try {
+                try (InputStream in = new FileInputStream(staged); OutputStream out = write(result)) {
+                    copy(in,out);
+                }
+                return registerResult(dest,result);
+            } catch (Exception e) {
+                rollback(result);
+                throw e;
+            }
+        } finally {
+            if (!keepStaged) clearStaged();
+        }
+    }
+
+    private void clearStaged() {
+        if (staged != null) {
+            staged.delete();
+            staged = null;
+        }
+    }
+
+    void close() {
+        clearStaged();
+        try { finishReading(); } catch (IOException ignored) { /* 输入流已从会话移除。 */ }
     }
 
     private static final Pattern IMAGE = Pattern.compile(
@@ -217,7 +370,7 @@ final class Library {
             if (cursor == null) throw new IOException("无法读取输出目录");
             while (cursor.moveToNext()) {
                 existing.add(cursor.getString(0));
-                if (exactName != null && exactName.equals(cursor.getString(1))) throw new IOException("目标文件夹已存在，请改名");
+                if (exactName != null && exactName.equals(cursor.getString(1))) throw new IOException("目标名称已存在，请改名");
             }
         }
         return existing;
@@ -253,8 +406,14 @@ final class Library {
 
     private final byte[] buffer = new byte[65536];
     private void copy(InputStream in, OutputStream out) throws IOException {
+        copy(in,out,Long.MAX_VALUE);
+    }
+
+    private void copy(InputStream in, OutputStream out, long remaining) throws IOException {
         for (int n; (n=in.read(buffer))!=-1;) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("操作已中止");
+            remaining -= n;
+            if (remaining < 0) throw new IOException("单张图片大小不能超过 32 MiB");
             out.write(buffer,0,n);
         }
     }
@@ -407,6 +566,10 @@ final class Library {
     Object process(String action, JSONObject request) throws Exception {
         JSONArray paths = request.optJSONArray("paths");
         switch (action) {
+            case "docRead": return readDocument(request.getString("path"),request.getLong("offset"));
+            case "galleryRead": return galleryRead(request.getInt("generation"),request.getInt("id"));
+            case "docSave": return saveDocument(request);
+            case "docAbort": close(); return "";
             case "photos": return photos(paths.getString(0),request.getInt("generation"));
             case "folders": return folders(paths.getString(0));
             case "scan": return scan(request);
