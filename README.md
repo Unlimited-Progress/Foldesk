@@ -7,13 +7,13 @@
 
 ## 下载与安装
 
-在 [Releases](https://github.com/Unlimited-Progress/Tuxu/releases) 按平台和版本选择安装包。1.x 使用原名「图序」，以下功能说明对应折页 2.0。
+在 [Releases](https://github.com/Unlimited-Progress/Foldesk/releases) 按平台和版本选择安装包。1.x 使用原名「图序」，以下功能说明对应折页 2.0。
 
 | 平台 | 安装与启动 |
 | --- | --- |
-| [macOS](https://github.com/Unlimited-Progress/Tuxu/releases/download/macos-v2.0/Foldesk-macOS.dmg) 13+，Apple 芯片和 Intel | 打开 DMG，把「折页」拖入 Applications。应用采用本地签名，尚未经过 Apple 公证。 |
-| [Windows](https://github.com/Unlimited-Progress/Tuxu/releases/download/windows-v2.0/Foldesk-Windows.exe) x64 | 双击 EXE 直接运行。需要 Microsoft Edge WebView2 Runtime，程序未签名。 |
-| [Android](https://github.com/Unlimited-Progress/Tuxu/releases/download/android-v2.0/Foldesk-Android.apk) 9+ | 打开 APK 安装。请使用较新的系统 WebView，选择文件夹时授予读写权限。 |
+| [macOS](https://github.com/Unlimited-Progress/Foldesk/releases/download/macos-v2.0/Foldesk-macOS.dmg) 13+，Apple 芯片和 Intel | 打开 DMG，把「折页」拖入 Applications。应用采用本地签名，尚未经过 Apple 公证。 |
+| [Windows](https://github.com/Unlimited-Progress/Foldesk/releases/download/windows-v2.0/Foldesk-Windows.exe) x64 | 双击 EXE 直接运行。需要 Microsoft Edge WebView2 Runtime，程序未签名。 |
+| [Android](https://github.com/Unlimited-Progress/Foldesk/releases/download/android-v2.0/Foldesk-Android.apk) 9+ | 打开 APK 安装。请使用较新的系统 WebView，选择文件夹时授予读写权限。 |
 
 ## 使用方法
 
@@ -101,7 +101,7 @@ Android 构建前请设置 `JAVA_HOME` 和 `ANDROID_HOME`。首次构建会在 `
 
 ## 反馈与许可
 
-遇到问题时，可在 [Issues](https://github.com/Unlimited-Progress/Tuxu/issues) 提供平台、版本、文件格式和复现步骤。示例文件请使用可公开分享的内容。
+遇到问题时，可在 [Issues](https://github.com/Unlimited-Progress/Foldesk/issues) 提供平台、版本、文件格式和复现步骤。示例文件请使用可公开分享的内容。
 
 文件夹动效和导航交互参考了 [LeiBox](https://leibox.pantoria.cn/components) 的 Glass Folder 和 Fluid Tooltip，使用原生 CSS 与 JavaScript 实现。转换依赖许可见 [引擎第三方声明](engine/LICENSES.txt)。
 
